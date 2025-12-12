@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Provo/Orem Amazing Race Creator</title>
+
+<link href="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.css" rel="stylesheet" />
+<script src="https://api.mapbox.com/mapbox-gl-js/v2.15.0/mapbox-gl.js"></script>
+<script src="https://unpkg.com/@mapbox/mapbox-gl-geocoder@4.8.0/dist/mapbox-gl-geocoder.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/@mapbox/mapbox-gl-geocoder@4.8.0/dist/mapbox-gl-geocoder.css" />
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+<style>
+body { font-family: Arial, sans-serif; margin: 0; background: #fff; }
+header { background: linear-gradient(90deg, #FF4500, #FFD700); padding: 18px; text-align: center; font-size: 24px; font-weight: bold; }
+.container { max-width: 900px; margin: auto; padding: 20px; }
+.step { margin-top: 20px; padding: 14px; border: 1px solid #ddd; border-radius: 6px; }
+button, input, select { font-size: 15px; padding: 8px; margin-top: 6px; width: 100%; }
+button { background: #FF4500; color: white; border: none; cursor: pointer; }
+button:hover { background: #e03e00; }
+#map { height: 450px; display: none; margin-top: 18px; }
+.clueCard { border: 1px solid #ccc; padding: 8px; margin: 10px 0; border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<header>🏁 Provo/Orem Amazing Race & Date Planner ❤️</header>
+<div class="container">
+
+    <div class="step">
+        <h3>Step 1 — Max Total Time (minutes)</h3>
+        <input id="maxTime" type="number" placeholder="E.g., 120">
+    </div>
+
+    <div class="step">
+        <h3>Step 2 — Generate Location Suggestions</h3>
+        <button onclick="generateSuggestions()">Get Suggested Locations</button>
+        <div id="suggestions"></div>
+    </div>
+
+    <div class="step">
+        <h3>Step 3 — Pick Race Destinations (3–5)</h3>
+        <div id="raceSelection"></div>
+    </div>
+
+    <div class="step">
+        <h3>Step 4 — Pick Final Date Spot</h3>
+        <div id="finalSelection"></div>
+    </div>
+
+    <div class="step">
+        <h3>Step 5 — Choose Riddle Style</h3>
+        <select id="riddleStyle">
+            <option value="Romantic">Romantic</option>
+            <option value="Playful">Playful</option>
+            <option value="Challenging">Challenging</option>
+        </select>
+    </div>
+
+    <button onclick="planRace()">Plan Race + Generate Clues</button>
+
+    <div id="output"></div>
+
+    <button onclick="downloadPDF()">Export to PDF</button>
+    <div id="map"></div>
+
+</div>
+
+<script>
+mapboxgl.accessToken = "MAPBOX_TOKEN_HERE";
+
+let suggestedLocations = [];
+let selectedRace = [];
+let selectedFinal = null;
+
+// Request backend for AI suggestions
+async function generateSuggestions() {
+    const res = await fetch("/api/suggest", {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ area: "Provo and Orem, Utah" })
+    });
+    const data = await res.json();
+    suggestedLocations = data.places;
+    renderSuggestions();
+}
+
+function renderSuggestions() {
+    const container = document.getElementById("suggestions");
+    container.innerHTML = "";
+    suggestedLocations.forEach((loc, i) => {
+        container.innerHTML += `
+            <div>
+                <button onclick="selectRace(${i})">${loc}</button>
+            </div>
+        `;
+    });
+}
+
+function selectRace(idx) {
+    if (selectedRace.includes(suggestedLocations[idx])) return;
+    if (selectedRace.length >= 5) return alert("Max 5 race stops!");
+    selectedRace.push(suggestedLocations[idx]);
+    renderRaceSelection();
+}
+
+function renderRaceSelection() {
+    const div = document.getElementById("raceSelection");
+    div.innerHTML = selectedRace.map((l, i) => `${i+1}. ${l}`).join("<br>");
+}
+
+function pickFinal(idx) {
+    selectedFinal = suggestedLocations[idx];
+    document.getElementById("finalSelection").innerText = selectedFinal;
+}
+
+// Plan race logic
+async function planRace() {
+    const maxT = parseInt(document.getElementById("maxTime").value);
+    if (selectedRace.length < 3) return alert("Select 3–5 stops!");
+    if (!selectedFinal) return alert("Pick final spot!");
+    if (isNaN(maxT) || maxT <= 0) return alert("Enter valid max time!");
+
+    const style = document.getElementById("riddleStyle").value;
+    const teamA = selectedRace.filter((_,i) => i % 2 === 0);
+    const teamB = selectedRace.filter((_,i) => i % 2 !== 0);
+
+    let out = `<h2>Team A</h2>`;
+    for (let i=0;i<teamA.length;i++){
+        const next = i<teamA.length-1 ? teamA[i+1] : selectedFinal;
+        const riddle = await getRiddle(teamA[i], next, style);
+        out += `<div class="clueCard"><strong>A${i+1}:</strong> ${riddle}</div>`;
+    }
+    out += `<h2>Team B</h2>`;
+    for (let i=0;i<teamB.length;i++){
+        const next = i<teamB.length-1 ? teamB[i+1] : selectedFinal;
+        const riddle = await getRiddle(teamB[i], next, style);
+        out += `<div class="clueCard"><strong>B${i+1}:</strong> ${riddle}</div>`;
+    }
+
+    document.getElementById("output").innerHTML = out;
+    showMap([...selectedRace, selectedFinal]);
+}
+
+// Call backend riddle endpoint
+async function getRiddle(from, to, style) {
+    const res = await fetch("/api/riddle", {
+        method:"POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ from, to, style })
+    });
+    const data = await res.json();
+    return data.clue;
+}
+
+function showMap(allStops) {
+    document.getElementById("map").style.display = "block";
+    const map = new mapboxgl.Map({
+        container: "map",
+        style: "mapbox://styles/mapbox/streets-v11",
+        center: [-111.65,40.25],
+        zoom: 10
+    });
+    allStops.forEach(location => {
+        new mapboxgl.Marker()
+            .setLngLat(location.coords || location.center || [-111.65,40.25])
+            .addTo(map);
+    });
+}
+
+function downloadPDF() {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF();
+    doc.text(document.getElementById("output").innerText, 10, 10);
+    doc.save("RaceClues.pdf");
+}
+</script>
+</body>
+</html>
